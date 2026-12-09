@@ -68,6 +68,24 @@ class _NdofStatusLabel(QLabel):
             "on Windows and macOS install the 3Dconnexion driver. "
             "Connection is retried automatically."))
 
+        # ---- Gamepad Class Controler START---------------------------------------------------------
+class _GamepadStatusLabel(QLabel):
+    """Track the gamepad's connection until Qt destroys the label."""
+
+    def __init__(self, device, parent=None):
+        super().__init__(parent)
+        self._device = device
+        self.refresh()
+        device.status_changed.connect(self.refresh)
+
+    @Slot()
+    def refresh(self):
+        name = self._device.backend_name
+        shown = {"sdl": "SDL2 / pygame", "xinput": "XInput"}.get(name, name)
+        self.setText(tr("Gamepad connected ({name}).", name=shown) if name else tr(
+            "No gamepad connected. The F710 must be on X (or D with "
+            "pygame installed); connection is retried automatically."))
+        # ---- Gamepad Class Controler END---------------------------------------------------------
 
 #: The import dialogs' unit vocabularies (must match the dialogs in
 #: main_window — the setting is their preselected answer).
@@ -119,7 +137,44 @@ class _ScrollingPage(QScrollArea):
 #: Room left for the window's title bar and frame when the dialog is
 #: fitted to the screen (they are not part of its own geometry).
 _FRAME_ALLOWANCE = 48
+# ---- Gamepad Controler physical START---------------------------------------------------------
+#: The Gamepad page zips these with ``core.gamepad``'s action tuples, so
+#: the two lists must stay the same length (a test pins that).
+PAD_AXIS_LABELS = (
+    tr("Orbit_X"),
+    tr("Orbit_Y"),
+    tr("Pan_X"),
+    tr("Pan_Y"),
+    tr("Pan_Zoom"),
+    tr("Orbit_Z"),
+    tr("disabled"))
 
+PAD_BUTTON_ACTION_LABELS = (
+    tr("Nothing"),
+    tr("Zoom_Extents"),
+    tr("Top"),
+    tr("Bottom"),
+    tr("Front"),
+    tr("Back"),
+    tr("Left"),
+    tr("Right"),
+    tr("Isometric"),
+    tr("Perspective_Parallel"),
+    tr("Two_Point_Perspective"),
+    tr("Zoom_In"),
+    tr("Zoom_Out"),
+    tr("Pan_X_Left"),
+    tr("Pan_X_Right"),
+    tr("Pan_Y_Up"),
+    tr("Pan_Y_Down"),
+    tr("Orbit_Y_Left"),
+    tr("Orbit_Y_Right"),
+    tr("Orbit_X_Up"),
+    tr("Orbit_X_Down"),
+    tr("Orbit_Z_Counterclockwise"),
+    tr("Orbit_Z_Clockwise"),
+)
+# ---- Gamepad Controler physical END---------------------------------------------------------
 
 class PreferencesDialog(QDialog):
     def __init__(self, window) -> None:
@@ -626,6 +681,123 @@ class PreferencesDialog(QDialog):
         self._ndof_reset.clicked.connect(self._reset_ndof_profile)
         tabs.addTab(_ScrollingPage(mouse3d), tr("3D Mouse"))
 
+        # ---- Gamepad Settings UI START ---------------------------------------------------------
+        from views.gamepad_input import load_settings as load_pad
+        from views.gamepad_input import shared_input as shared_pad
+        from core.gamepad import (AXES as PAD_AXES,
+                                  AXIS_ACTIONS as PAD_ACTIONS,
+                                  BUTTONS as PAD_BUTTONS,
+                                  BUTTON_ACTIONS as PAD_BUTTON_ACTIONS)
+        gp = load_pad()
+        gamepad = QWidget()
+        form = QFormLayout(gamepad)
+        self._pad_on = QCheckBox(tr("Navigate_With_Gamepad"))
+        self._pad_on.setChecked(gp.enabled)
+        form.addRow("", self._pad_on)
+        self._pad_backend = QComboBox()
+        self._pad_backend.addItem(tr("Backend_Auto"), "auto")
+        self._pad_backend.addItem(tr("Backend_SDL2_Pygame"), "sdl")
+        self._pad_backend.addItem(tr("Backend_XInput_Windows"), "xinput")
+        self._pad_backend.setCurrentIndex(max(0, self._pad_backend.findData(
+            getattr(gp, "backend", "auto"))))
+        self._pad_backend.setToolTip(tr("Input_Backend_Help"))
+        form.addRow(tr("Backend_Label"), self._pad_backend)
+        self._pad_speed = QSpinBox()
+        self._pad_speed.setRange(25, 400)
+        self._pad_speed.setSingleStep(25)
+        self._pad_speed.setSuffix(" %")
+        self._pad_speed.setValue(int(round(gp.sensitivity * 100)))
+        form.addRow(tr("Speed_Label"), self._pad_speed)
+        self._pad_dead = QSpinBox()
+        self._pad_dead.setRange(0, 50)
+        self._pad_dead.setSingleStep(1)
+        self._pad_dead.setSuffix(" %")
+        self._pad_dead.setValue(int(round(gp.deadzone * 100)))
+        self._pad_dead.setToolTip(tr("Stick_Deadzone_Help"))
+        form.addRow(tr("Dead_Zone_Label"), self._pad_dead)
+
+        pad_axis_labels = (
+            tr("Pad_Left_Stick_X"),
+            tr("Pad_Left_Stick_Y"),
+            tr("Pad_Right_Stick_X"),
+            tr("Pad_Right_Stick_Y"),
+            tr("Pad_Left_Trigger"),
+            tr("Pad_Right_Trigger"),
+        )
+        pad_action_labels = PAD_AXIS_LABELS
+        self._pad_axes = {}
+        for axis, axis_label in zip(PAD_AXES, pad_axis_labels):
+            row = QHBoxLayout()
+            action = QComboBox()
+            for key, label in zip(PAD_ACTIONS, pad_action_labels):
+                action.addItem(tr(label), key)
+            action.setCurrentIndex(max(0, action.findData(
+                gp.axis_mapping.get(axis, "disabled"))))
+            invert = QCheckBox(tr("Invert"))
+            invert.setChecked(gp.axis_inversion.get(axis, False))
+            speed = QSpinBox()
+            speed.setRange(25, 400)
+            speed.setSingleStep(25)
+            speed.setSuffix(" %")
+            speed.setValue(round(gp.axis_sensitivity.get(axis, 1.0) * 100))
+            row.addWidget(action)
+            row.addWidget(invert)
+            row.addWidget(speed)
+            form.addRow(tr(axis_label) + ":", row)
+            self._pad_axes[axis] = (action, invert, speed)
+
+        pad_button_labels = (
+            tr("Pad_DPad_Up"),
+            tr("Pad_DPad_Down"),
+            tr("Pad_DPad_Left"),
+            tr("Pad_DPad_Right"),
+            tr("Pad_Button_A"),
+            tr("Pad_Button_B"),
+            tr("Pad_Button_X"),
+            tr("Pad_Button_Y"),
+            tr("Pad_Button_LB"),
+            tr("Pad_Button_RB"),
+            tr("Pad_Button_Back"),
+            tr("Pad_Button_Start"),
+            tr("Pad_Left_Stick_Click"),
+            tr("Pad_Right_Stick_Click"),
+        )
+        pad_button_action_labels = PAD_BUTTON_ACTION_LABELS
+        self._pad_buttons = {}
+        for name, label in zip(PAD_BUTTONS, pad_button_labels):
+            action = QComboBox()
+            for key, text in zip(PAD_BUTTON_ACTIONS,
+                                 pad_button_action_labels):
+                action.addItem(tr(text), key)
+            action.setCurrentIndex(max(0, action.findData(
+                gp.button_actions.get(name, "none"))))
+            form.addRow(tr(label) + ":", action)
+            self._pad_buttons[name] = action
+
+        pad_status = _GamepadStatusLabel(shared_pad(), self)
+        form.addRow("", pad_status)
+        self._pad_raw = QLabel("—")
+        self._pad_raw.setWordWrap(True)
+        form.addRow(tr("Device:"), self._pad_raw)
+        self._pad_read = QLabel("—999")
+        self._pad_read.setWordWrap(True)
+        form.addRow(tr("IngeTrazo:"), self._pad_read)
+        self._pad_held = set()
+        self._pad_button_text = dict(zip(PAD_BUTTONS, pad_button_labels))
+        self._pad_buttons_live = QLabel(tr("Nothing"))
+        self._pad_buttons_live.setWordWrap(True)
+        form.addRow(tr("Pad_Button_Click:"), self._pad_buttons_live)
+        dev_pad = shared_pad()
+        dev_pad.raw.connect(self._show_pad_raw)
+        dev_pad.button.connect(self._show_pad_button)
+        self.finished.connect(self._drop_gamepad_monitor)
+
+        self._pad_reset = QPushButton(tr("Reset to defaults"))
+        form.addRow("", self._pad_reset)
+        self._pad_reset.clicked.connect(self._reset_gamepad_settings)
+        tabs.addTab(_ScrollingPage(gamepad), tr("Gamepad"))
+        # ---- Gamepad Settings UI END ---------------------------------------------------------
+
         # ---- Import ---------------------------------------------------------
         imp = QWidget()
         form = QFormLayout(imp)
@@ -815,6 +987,55 @@ class PreferencesDialog(QDialog):
             "IngeTrazo: right {r:+.2f}  up {u:+.2f}  forward {f:+.2f}  "
             "tilt {t:+.2f}  twist {s:+.2f}", r=sample.right, u=sample.up,
             f=sample.forward, t=sample.tilt, s=sample.spin))
+    # ---- Gamepad funtions utils START  ---------------------------------------------------------
+    def _drop_gamepad_monitor(self, _result=0) -> None:
+        from views.gamepad_input import shared_input
+        dev = shared_input()
+        for sig, slot in ((dev.raw, self._show_pad_raw),
+                          (dev.button, self._show_pad_button)):
+            try:
+                sig.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+
+    def _show_pad_raw(self, values) -> None:
+        names = ("LX", "LY", "RX", "RY", "LT", "RT")
+        self._pad_raw.setText(tr("Device:") + "  " + "  ".join(
+            f"{n} {v:+.2f}" for n, v in zip(names, values)))
+
+    def _show_pad_button(self, name: str, down: bool) -> None:
+        """Light up the canonical button the pad is holding — the D-pad
+        included, so a mapping can be checked without guessing."""
+        held = getattr(self, "_pad_held", set())
+        if down:
+            held.add(name)
+        else:
+            held.discard(name)
+        self._pad_held = held
+        labels = [self._pad_button_text[n]
+                  for n in getattr(self, "_pad_buttons", {})
+                  if n in held]
+        self._pad_buttons_live.setText(" + ".join(labels) if labels
+                                       else tr("None"))
+
+    def _reset_gamepad_settings(self) -> None:
+        """The factory mapping, speed and dead zone — not saved until OK."""
+        from core.gamepad import (DEFAULT_BUTTON_ACTIONS, DEFAULT_INVERSION,
+                                  DEFAULT_MAPPING)
+        self._pad_on.setChecked(True)
+        self._pad_backend.setCurrentIndex(
+            max(0, self._pad_backend.findData("auto")))
+        self._pad_speed.setValue(100)
+        self._pad_dead.setValue(12)
+        for axis, (action, invert, speed) in self._pad_axes.items():
+            action.setCurrentIndex(max(0, action.findData(
+                DEFAULT_MAPPING.get(axis, "disabled"))))
+            invert.setChecked(DEFAULT_INVERSION.get(axis, False))
+            speed.setValue(100)
+        for name, action in self._pad_buttons.items():
+            action.setCurrentIndex(max(0, action.findData(
+                DEFAULT_BUTTON_ACTIONS.get(name, "none"))))
+    # ---- Gamepad funtions utils END  ---------------------------------------------------------
 
     def show_units_page(self) -> None:
         """Open on the Units page (Window ▸ Units…, Ctrl+U)."""
@@ -1111,6 +1332,10 @@ class PreferencesDialog(QDialog):
         self._reset_ndof_profile()
         self._ndof_lock.setChecked(nd.lock_rotation)
 
+        # ---- Check Gamepad is working START  ---------------------------------------------------------
+        if hasattr(self, "_pad_on"):
+            self._reset_gamepad_settings()
+        # ---- Check Gamepad is working END   ---------------------------------------------------------
         pick(self._obj_unit, "m")
         pick(self._dxf_unit, "mm")
         pick(self._coord, "geo")
@@ -1270,6 +1495,21 @@ class PreferencesDialog(QDialog):
                     if isinstance(selected, str) and selected.startswith("named:")
                     else "")
         save_settings(nd)                # every window reads it live
+        # ---- Save preference Gamepad START---------------------------------------------------------
+        from core.gamepad import GamepadSettings
+        from views.gamepad_input import save_settings as save_pad_settings
+        pad = GamepadSettings(enabled=self._pad_on.isChecked(),
+                              backend=self._pad_backend.currentData(),
+                              sensitivity=self._pad_speed.value() / 100.0,
+                              deadzone=self._pad_dead.value() / 100.0)
+        for axis, (action, invert, speed) in self._pad_axes.items():
+            pad.axis_mapping[axis] = action.currentData()
+            pad.axis_inversion[axis] = invert.isChecked()
+            pad.axis_sensitivity[axis] = speed.value() / 100.0
+        for name, action in self._pad_buttons.items():
+            pad.button_actions[name] = action.currentData()
+        save_pad_settings(pad)           # every window reads it live
+        # ---- Save preference Gamepad END---------------------------------------------------------
 
         st.setValue("nav/invert_wheel",
                     "1" if self._invert.isChecked() else "0")

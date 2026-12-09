@@ -84,5 +84,7 @@
  "Plants": "Plants",
  "Uncategorized": "Uncategorized",
  "Downloading the library…": "Downloading the library…",
- "Its shape gives no reliable measure — no takeoff": "Its shape gives no reliable measure — no takeoff"
+ "Its shape gives no reliable measure — no takeoff": "Its shape gives no reliable measure — no takeoff",
+ "Stick_Deadzone_Help": "How far a stick must leave the centre before it moves the \"\n\n\"view: a worn stick does not rest at zero.",
+ "Input_Backend_Help": "Automatic uses SDL2 / pygame first and falls back to XInput on Windows; force one to use it alone."
 }
