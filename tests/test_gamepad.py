@@ -11,6 +11,7 @@ axis a given pad really reports — is one line per backend in
 from __future__ import annotations
 
 import pytest
+from PySide6.QtCore import QPointF
 from PySide6.QtGui import QVector3D
 
 from core.camera import OrbitCamera
@@ -34,9 +35,10 @@ def _on_screen(cam, p=QVector3D(0, 0, 0)):
     return v.x(), v.y()
 
 
-def _push(sample, cam=None, dt=0.05, **kw):
+def _push(sample, cam=None, dt=0.05, pivot=None, **kw):
     cam = cam or _cam()
-    moved = apply_gamepad(cam, sample, dt, 600, GamepadSettings(**kw))
+    moved = apply_gamepad(cam, sample, dt, 600, GamepadSettings(**kw),
+                          pivot=pivot)
     return cam, moved
 
 
@@ -85,6 +87,106 @@ def test_left_stick_up_lifts_the_eye_over_the_model():
     p0 = _cam().pitch
     cam, _ = _push(GamepadSample(left_y=1.0))
     assert cam.pitch > p0
+
+
+def test_orbit_with_a_pivot_keeps_the_pivot_on_screen():
+    cam = _cam()
+    pivot = QVector3D(2.0, -1.0, 0.5)
+    x0, y0 = _on_screen(cam, pivot)
+    cam, moved = _push(GamepadSample(left_x=1.0, left_y=0.5), cam=cam,
+                       pivot=pivot)
+    x1, y1 = _on_screen(cam, pivot)
+    assert moved
+    assert x1 == pytest.approx(x0, abs=1e-4)
+    assert y1 == pytest.approx(y0, abs=1e-4)
+
+
+def test_zoom_with_a_pivot_keeps_the_pivot_on_screen():
+    cam = _cam()
+    pivot = QVector3D(2.0, -1.0, 0.5)
+    x0, y0 = _on_screen(cam, pivot)
+    d0 = cam.distance
+    cam, moved = _push(GamepadSample(right_trigger=1.0), cam=cam,
+                       pivot=pivot)
+    x1, y1 = _on_screen(cam, pivot)
+    assert moved and cam.distance < d0
+    assert x1 == pytest.approx(x0, abs=1e-4)
+    assert y1 == pytest.approx(y0, abs=1e-4)
+
+
+def test_pan_with_a_pivot_uses_its_depth():
+    # One pixel is worth less at a near pivot than at the orbit target, so
+    # the same stick moves the model less -- the drag is anchored there.
+    near = _cam()
+    pivot = near.eye() + near.forward() * 2.0
+    target0 = QVector3D(near.target)
+    _push(GamepadSample(right_x=1.0), cam=near, pivot=pivot)
+    moved_near = (near.target - target0).length()
+
+    far = _cam()
+    target0 = QVector3D(far.target)
+    _push(GamepadSample(right_x=1.0), cam=far)
+    moved_far = (far.target - target0).length()
+    assert 0.0 < moved_near < moved_far
+
+
+def test_button_orbit_and_zoom_steps_use_the_pivot_too():
+    cam = _cam()
+    pivot = QVector3D(2.0, -1.0, 0.5)
+    x0, y0 = _on_screen(cam, pivot)
+    assert apply_button_step(cam, "turn_right", 600, pivot=pivot)
+    x1, y1 = _on_screen(cam, pivot)
+    assert x1 == pytest.approx(x0, abs=1e-4)
+    assert y1 == pytest.approx(y0, abs=1e-4)
+    assert apply_button_step(cam, "zoom_in", 600, pivot=pivot)
+    x2, y2 = _on_screen(cam, pivot)
+    assert x2 == pytest.approx(x0, abs=1e-4)
+    assert y2 == pytest.approx(y0, abs=1e-4)
+
+
+def test_the_pivot_is_the_last_object_the_user_selected():
+    from core.scene import Scene
+
+    scene = Scene()
+    first = scene.add_edge(QVector3D(0.0, 0.0, 0.0),
+                           QVector3D(2.0, 0.0, 0.0))
+    second = scene.add_edge(QVector3D(10.0, 4.0, 2.0),
+                            QVector3D(12.0, 6.0, 4.0))
+    scene.select([first])
+    assert scene.last_selected is first
+    scene.select([second], mode="add")
+    assert scene.last_selected is second
+    lo, hi = scene.entity_bounds(second)
+    assert (lo + hi) * 0.5 == QVector3D(11.0, 5.0, 3.0)
+    # Taking it out leaves the one still selected as the reference.
+    scene.select([second], mode="remove")
+    assert scene.last_selected is first
+    scene.clear_selection()
+    assert scene.last_selected is None
+
+
+def test_navigation_pivot_prefers_the_last_selection():
+    from views.viewport import Viewport
+
+    vp = Viewport(None)
+    first = vp.scene.mesh.add_face([QVector3D(0, 0, 0), QVector3D(2, 0, 0),
+                                    QVector3D(2, 2, 0), QVector3D(0, 2, 0)])
+    second = vp.scene.mesh.add_face([QVector3D(10, 0, 0), QVector3D(14, 0, 0),
+                                     QVector3D(14, 2, 0),
+                                     QVector3D(10, 2, 0)])
+    vp.scene.select([first])
+    assert vp.navigation_pivot() == QVector3D(1, 1, 0)
+    vp.scene.select([second], mode="add")
+    assert vp.navigation_pivot() == QVector3D(12, 1, 0)
+
+
+def test_navigation_pivot_falls_back_to_the_cursor_with_no_selection():
+    from views.viewport import Viewport
+
+    vp = Viewport(None)
+    vp._cursor_in_viewport = lambda: QPointF(123.0, 45.0)
+    vp._model_point_at = lambda x, y: QVector3D(3, 4, 5)
+    assert vp.navigation_pivot() == QVector3D(3, 4, 5)
 
 
 def test_right_stick_right_carries_the_model_right():

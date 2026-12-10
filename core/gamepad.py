@@ -163,21 +163,65 @@ ORBIT_STEP_DEG = 15.0
 ZOOM_STEP = 3.0
 
 
-def apply_button_step(camera, action: str, viewport_h: int) -> bool:
+def _pivot_ok(pivot) -> bool:
+    """Whether *pivot* is a world point a camera move can be anchored on."""
+    if pivot is None:
+        return False
+    try:
+        return all(math.isfinite(c) for c in (pivot.x(), pivot.y(), pivot.z()))
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
+def _pan_with_pivot(camera, dx: float, dy: float, viewport_h: int, pivot):
+    """Pan at the pivot's depth, so one pixel moves the model by what it
+    measures there -- the same point the orbit turns about."""
+    depth = None
+    depth_of = getattr(camera, "depth_of", None)
+    if _pivot_ok(pivot) and callable(depth_of):
+        depth = depth_of(pivot)
+    camera.pan(dx, dy, viewport_h, depth=depth)
+
+
+def _zoom_with_pivot(camera, steps: float, pivot) -> None:
+    """Zoom keeping the pivot fixed on screen (as a wheel over it would)."""
+    zoom_to = getattr(camera, "zoom_to", None)
+    if _pivot_ok(pivot) and callable(zoom_to):
+        zoom_to(steps, pivot)
+    else:
+        camera.zoom(steps)
+
+
+def _orbit_with_pivot(camera, dx: float, dy: float, viewport_h: int,
+                      pivot) -> None:
+    """Turn the whole camera about the pivot, keeping it on screen."""
+    orbit_about = getattr(camera, "orbit_about", None)
+    if _pivot_ok(pivot) and callable(orbit_about):
+        orbit_about(pivot, dx, dy, viewport_h)
+    else:
+        camera.orbit(dx, dy, viewport_h)
+
+
+def apply_button_step(camera, action: str, viewport_h: int,
+                      pivot=None) -> bool:
     """Carry out one step action on *camera*; True when it moved.
 
     The window calls this for a button press (and again on every repeat
     while it is held), so the numbers above have one home and can be
-    checked without a window.
+    checked without a window. *pivot*, when given, is the world point the
+    navigation is anchored on (last selection or the cursor, see
+    Viewport.navigation_pivot): orbit steps turn about it, pan steps
+    take their scale from its depth and zoom steps keep it under the same
+    pixel, so the buttons and the sticks share one point of reference.
     """
     if action not in STEP_ACTIONS:
         return False
     h = max(int(viewport_h), 1)
     if action == "zoom_in":
-        camera.zoom(ZOOM_STEP)
+        _zoom_with_pivot(camera, ZOOM_STEP, pivot)
         return True
     if action == "zoom_out":
-        camera.zoom(-ZOOM_STEP)
+        _zoom_with_pivot(camera, -ZOOM_STEP, pivot)
         return True
     if action in ("pan_left", "pan_right", "pan_up", "pan_down"):
         step = h * PAN_STEP
@@ -186,18 +230,18 @@ def apply_button_step(camera, action: str, viewport_h: int) -> bool:
         # camera.pan grabs the model: +dy carries it DOWN, so "up" is −dy.
         dy = -step if action == "pan_up" else step if action == "pan_down" \
             else 0.0
-        camera.pan(dx, dy, h)
+        _pan_with_pivot(camera, dx, dy, h, pivot)
         return True
     # Orbit steps: camera.orbit takes pixels at π radians per view height.
     step = h * math.radians(ORBIT_STEP_DEG) / math.pi
     if action == "turn_left":
-        camera.orbit(-step, 0.0, h)
+        _orbit_with_pivot(camera, -step, 0.0, h, pivot)
     elif action == "turn_right":
-        camera.orbit(step, 0.0, h)
+        _orbit_with_pivot(camera, step, 0.0, h, pivot)
     elif action == "tilt_up":
-        camera.orbit(0.0, step, h)
+        _orbit_with_pivot(camera, 0.0, step, h, pivot)
     elif action == "tilt_down":
-        camera.orbit(0.0, -step, h)
+        _orbit_with_pivot(camera, 0.0, -step, h, pivot)
     elif action in ("roll_left", "roll_right"):
         roll = getattr(camera, "roll", None)
         if roll is not None:
@@ -230,13 +274,19 @@ def mapped_movements(sample: GamepadSample,
 
 
 def apply_gamepad(camera, sample: GamepadSample, dt: float, viewport_h: int,
-                  settings: GamepadSettings | None = None) -> bool:
+                  settings: GamepadSettings | None = None, pivot=None) -> bool:
     """Move *camera* (an :class:`core.camera.OrbitCamera`) by one reading
     held for *dt* seconds. Returns True when the camera changed.
 
     Signs are the 3D mouse's, checked against the model's place on screen:
     a stick pushed right carries the model right, one pushed up lifts the
     eye over it, and the right trigger closes in.
+
+    *pivot*, when given, is the world point every navigation move is
+    anchored on -- the last selected object, or the point under the mouse
+    (Viewport.navigation_pivot()). Orbit turns the whole camera about it
+    and zoom keeps it fixed on screen; pan keeps the model's scale at its
+    depth. Without it the moves turn about the camera target, as before.
     """
     st = settings or GamepadSettings()
     if not st.enabled or not isinstance(sample, GamepadSample):
@@ -256,18 +306,20 @@ def apply_gamepad(camera, sample: GamepadSample, dt: float, viewport_h: int,
         # camera.pan GRABS the model: +dx carries it right and +dy (screen
         # down) carries it down — so a stick pushed up is −dy.
         px = PAN_VIEWS_PER_S * h * k
-        camera.pan(right * px, -up * px, h)
+        _pan_with_pivot(camera, right * px, -up * px, h, pivot)
         moved = True
     if zoom:
-        # camera.zoom: positive steps come closer, negative back away.
-        camera.zoom(zoom * ZOOM_STEPS_PER_S * k)
+        # Zoom: positive steps come closer, negative back away. With a
+        # pivot, the point under it stays where it is on screen.
+        _zoom_with_pivot(camera, zoom * ZOOM_STEPS_PER_S * k, pivot)
         moved = True
     if orbit_x or orbit_y:
         # camera.orbit takes pixels at π radians per viewport height and,
         # like a drag, grabs the model: +dx swings it right, +dy tips its
-        # top toward you (the eye rises over it).
+        # top toward you (the eye rises over it). With a pivot, the whole
+        # camera turns rigidly about it.
         px = ORBIT_RAD_PER_S * k * h / math.pi
-        camera.orbit(orbit_x * px, orbit_y * px, h)
+        _orbit_with_pivot(camera, orbit_x * px, orbit_y * px, h, pivot)
         moved = True
     if orbit_z:
         # Orbit Z rolls the picture about the sight line (the 3D mouse's

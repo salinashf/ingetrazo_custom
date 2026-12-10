@@ -978,9 +978,13 @@ class MainWindow(QMainWindow):
             return
         from core.gamepad import apply_gamepad
         from views.gamepad_input import current_settings
+        settings = current_settings()
         vp = self.viewport
-        if apply_gamepad(vp.camera, sample, dt, vp.height(),
-                         current_settings()):
+        # The point the eye turns about: the object selected last, or the
+        # world point under the mouse when nothing is selected.
+        pivot = vp.navigation_pivot() if settings.enabled else None
+        if apply_gamepad(vp.camera, sample, dt, vp.height(), settings,
+                         pivot=pivot):
             vp.update()
 
     def _on_gamepad_button(self, name: str, down: bool) -> None:
@@ -1049,9 +1053,12 @@ class MainWindow(QMainWindow):
             vp.update()
             self._sync_projection_buttons(vp.camera.projection_mode())
             return
-        from core.gamepad import apply_button_step
+        from core.gamepad import STEP_ACTIONS, apply_button_step
+        if action not in STEP_ACTIONS:
+            return
         vp = self._active_view()
-        if apply_button_step(vp.camera, action, vp.height()):
+        pivot = vp.navigation_pivot()
+        if apply_button_step(vp.camera, action, vp.height(), pivot=pivot):
             vp.update()
     # ---- Gamepad utils END ------------------------------------------------------------
     def _pack_toolbars(self) -> None:
