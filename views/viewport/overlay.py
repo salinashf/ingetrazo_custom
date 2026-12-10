@@ -269,6 +269,9 @@ class OverlayMixin:
         self._draw_selection_box(painter)
         self._draw_zoom_box(painter)
 
+        # The gamepad's pivot badge: only while a move is in progress.
+        self._draw_navigation_pivot(painter)
+
         painter.end()
 
     def _draw_linear_mode_label(self, painter: QPainter) -> None:
@@ -321,6 +324,107 @@ class OverlayMixin:
         painter.setPen(QPen(QColor(243, 115, 41), 1.5, Qt.DashLine))
         painter.setBrush(QColor(243, 115, 41, 26))
         painter.drawRect(rect)
+
+    def _draw_navigation_pivot(self, painter: QPainter) -> None:
+        """The badge beside the point a gamepad move turns/moves about.
+
+        Drawn only while the move lasts (see show_navigation_pivot): a dot
+        on the pivot itself, a leader and a small disc up and to the right
+        with the glyph of what is happening -- a turn, a pan or a zoom.
+        Kept off the pivot so the object under it stays visible.
+        """
+        point = getattr(self, "_nav_pivot_marker", None)
+        if point is None:
+            return
+        at = self._world_to_pixel(point)
+        if at is None:
+            return
+        w, h = max(self.width(), 1), max(self.height(), 1)
+        px, py = at
+        if not (-8.0 <= px <= w + 8.0 and -8.0 <= py <= h + 8.0):
+            return
+        kind = getattr(self, "_nav_pivot_kind", None) or "orbit"
+        try:
+            from views.theme import accent_color
+            accent = accent_color()
+        except Exception:  # noqa: BLE001 - an overlay never breaks the paint
+            accent = QColor(243, 115, 41)
+        radius = 15.0
+        margin = radius + 10.0
+        # Up and to the right of the pivot, clamped inside the view: it
+        # never covers the thing the eye is turning around.
+        bx = min(max(px + 38.0, margin), w - margin)
+        by = min(max(py - 38.0, margin), h - margin)
+        dx, dy = bx - px, by - py
+        length = math.hypot(dx, dy) or 1.0
+        ux, uy = dx / length, dy / length
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        line0 = QPointF(px + ux * 6.0, py + uy * 6.0)
+        line1 = QPointF(bx - ux * radius, by - uy * radius)
+        # A white halo under the leader, so it reads over a dark model.
+        painter.setPen(QPen(QColor(255, 255, 255, 200), 4.0))
+        painter.drawLine(line0, line1)
+        painter.setPen(QPen(QColor(30, 36, 46, 220), 1.6))
+        painter.drawLine(line0, line1)
+        # The pivot itself: a dot with a halo.
+        painter.setPen(QPen(QColor(255, 255, 255, 230), 3.0))
+        painter.setBrush(accent)
+        painter.drawEllipse(QPointF(px, py), 4.5, 4.5)
+        # The disc, dark so the accent glyph reads over any background.
+        painter.setPen(QPen(QColor(255, 255, 255, 210), 1.5))
+        painter.setBrush(QColor(24, 30, 39, 215))
+        painter.drawEllipse(QPointF(bx, by), radius, radius)
+        painter.setPen(QPen(accent, 2.0))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawEllipse(QPointF(bx, by), radius - 2.0, radius - 2.0)
+        self._draw_navigation_pivot_glyph(painter, bx, by, radius, kind,
+                                          accent)
+        painter.restore()
+
+    @staticmethod
+    def _draw_navigation_pivot_glyph(painter: QPainter, cx: float, cy: float,
+                                     radius: float, kind: str,
+                                     accent: QColor) -> None:
+        """The small mark inside the pivot disc: turn, pan or zoom."""
+        pen = QPen(accent, 2.0)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        if kind == "pan":
+            arm = radius * 0.44
+            for ax, ay in ((1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)):
+                tip = QPointF(cx + ax * arm, cy + ay * arm)
+                painter.drawLine(QPointF(cx + ax * arm * 0.30,
+                                         cy + ay * arm * 0.30), tip)
+                if ax:
+                    painter.drawLine(tip, QPointF(tip.x() - ax * 4.0,
+                                                  tip.y() - 3.0))
+                    painter.drawLine(tip, QPointF(tip.x() - ax * 4.0,
+                                                  tip.y() + 3.0))
+                else:
+                    painter.drawLine(tip, QPointF(tip.x() - 3.0,
+                                                  tip.y() - ay * 4.0))
+                    painter.drawLine(tip, QPointF(tip.x() + 3.0,
+                                                  tip.y() - ay * 4.0))
+        elif kind == "zoom":
+            painter.drawEllipse(QPointF(cx - 1.5, cy - 1.5), 4.8, 4.8)
+            painter.drawLine(QPointF(cx + 2.0, cy + 2.0),
+                             QPointF(cx + 7.0, cy + 7.0))
+        else:
+            # Orbit: an open ring with an arrowhead, the usual turn mark.
+            rr = radius * 0.46
+            painter.drawArc(QRectF(cx - rr, cy - rr, rr * 2.0, rr * 2.0),
+                            40 * 16, 280 * 16)
+            angle = math.radians(40.0)
+            tip = QPointF(cx + rr * math.cos(angle),
+                          cy - rr * math.sin(angle))
+            tx, ty = -math.sin(angle), -math.cos(angle)
+            painter.drawLine(tip, QPointF(tip.x() + tx * 4.0 + ty * 3.0,
+                                          tip.y() + ty * 4.0 - tx * 3.0))
+            painter.drawLine(tip, QPointF(tip.x() + tx * 4.0 - ty * 3.0,
+                                          tip.y() + ty * 4.0 + tx * 3.0))
 
     def _snap_context_suffix(self, context) -> str:
         """What the ScreenTip adds after the snap's own name: the geometry

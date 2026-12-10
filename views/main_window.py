@@ -976,15 +976,22 @@ class MainWindow(QMainWindow):
         # Only the window being worked in moves, as with the 3D mouse.
         if not self.isActiveWindow():
             return
-        from core.gamepad import apply_gamepad
+        from core.gamepad import apply_gamepad, mapped_movements
         from views.gamepad_input import current_settings
         settings = current_settings()
         vp = self.viewport
         # The point the eye turns about: the object selected last, or the
         # world point under the mouse when nothing is selected.
         pivot = vp.navigation_pivot() if settings.enabled else None
+        movements = mapped_movements(sample, settings) if pivot is not None \
+            else {}
+        kind = ("orbit" if movements.get("orbit_x") or movements.get("orbit_y")
+                else "pan" if movements.get("pan_x") or movements.get("pan_y")
+                else "zoom" if movements.get("zoom") else None)
         if apply_gamepad(vp.camera, sample, dt, vp.height(), settings,
                          pivot=pivot):
+            if kind is not None:
+                vp.show_navigation_pivot(pivot, kind)
             vp.update()
 
     def _on_gamepad_button(self, name: str, down: bool) -> None:
@@ -1056,9 +1063,16 @@ class MainWindow(QMainWindow):
         from core.gamepad import STEP_ACTIONS, apply_button_step
         if action not in STEP_ACTIONS:
             return
+        kind = ("orbit" if action in ("turn_left", "turn_right", "tilt_up",
+                                      "tilt_down")
+                else "pan" if action in ("pan_left", "pan_right", "pan_up",
+                                         "pan_down")
+                else "zoom" if action in ("zoom_in", "zoom_out") else None)
         vp = self._active_view()
         pivot = vp.navigation_pivot()
         if apply_button_step(vp.camera, action, vp.height(), pivot=pivot):
+            if kind is not None:
+                vp.show_navigation_pivot(pivot, kind)
             vp.update()
     # ---- Gamepad utils END ------------------------------------------------------------
     def _pack_toolbars(self) -> None:

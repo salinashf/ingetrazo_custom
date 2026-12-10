@@ -411,6 +411,11 @@ class Viewport(InteractionMixin, ValueInputMixin, SnappingMixin, PickingMixin,
         self._left_pan_restore = None
         #: where the current orbit gesture turns (#164); None = the target
         self._orbit_pivot = None
+        #: The world point a gamepad move is turning/moving about, drawn as
+        #: a small badge while the move lasts (None: nothing to draw) and
+        #: which kind of move it was ("orbit" / "pan" / "zoom").
+        self._nav_pivot_marker = None
+        self._nav_pivot_kind = None
         # A mouse-look drag for a tool with ``on_look`` (First Person):
         # (button, last local point) while a button is held, else None.
         self._look_drag = None

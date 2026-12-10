@@ -323,6 +323,44 @@ class InteractionMixin:
         self._nav_pivot_cache = (key, QVector3D(point))
         return QVector3D(point)
 
+    #: How long the pivot badge stays after the last gamepad movement, in
+    #: milliseconds: long enough to see it between two frames, short enough
+    #: that it is gone as soon as the hand stops.
+    NAV_PIVOT_HOLD_MS = 320
+
+    def show_navigation_pivot(self, pivot, kind: str | None = None) -> None:
+        """Show the small pivot badge at *pivot* while a gamepad move lasts.
+
+        The overlay draws it beside the point (never over it) and the timer
+        here hides it a moment after the last event, so idle navigation
+        leaves the view clean. *kind* picks the glyph: "orbit", "pan" or
+        "zoom".
+        """
+        if pivot is None:
+            return
+        self._nav_pivot_marker = QVector3D(pivot)
+        self._nav_pivot_kind = kind or "orbit"
+        timer = getattr(self, "_nav_pivot_timer", None)
+        if timer is None:
+            from PySide6.QtCore import QTimer
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(self.hide_navigation_pivot)
+            self._nav_pivot_timer = timer
+        timer.start(self.NAV_PIVOT_HOLD_MS)
+        self.update()
+
+    def hide_navigation_pivot(self) -> None:
+        """Take the pivot badge away (the gamepad stopped moving)."""
+        timer = getattr(self, "_nav_pivot_timer", None)
+        if timer is not None:
+            timer.stop()
+        if getattr(self, "_nav_pivot_marker", None) is None:
+            return
+        self._nav_pivot_marker = None
+        self._nav_pivot_kind = None
+        self.update()
+
     def _end_camera_drag(self) -> None:
         """Forget a camera drag in progress (orbit, pan or zoom by drag)."""
         self._last_pos = None
@@ -1528,6 +1566,9 @@ class InteractionMixin:
         self._alt_down = False        # its release will not reach us either
         self._ctrl_alone = False      # nor will Ctrl's
         self._release_shift_plane_mark()   # nor Shift's: unmark the plane
+        # Nor will the gamepad's motion reach us: the pivot badge goes now
+        # rather than after its hold, so no stale mark is left behind.
+        self.hide_navigation_pivot()
         # Nor will the release of a held walking key (First Person).
         lost = getattr(self.active_tool, "on_focus_out", None)
         if callable(lost):

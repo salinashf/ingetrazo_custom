@@ -180,6 +180,45 @@ def test_navigation_pivot_prefers_the_last_selection():
     assert vp.navigation_pivot() == QVector3D(12, 1, 0)
 
 
+def test_the_pivot_badge_appears_only_while_shown():
+    from views.viewport import Viewport
+
+    vp = Viewport(None)
+    assert vp._nav_pivot_marker is None
+    vp.show_navigation_pivot(QVector3D(0, 0, 0), "orbit")
+    assert vp._nav_pivot_marker == QVector3D(0, 0, 0)
+    assert vp._nav_pivot_kind == "orbit"
+    vp.hide_navigation_pivot()
+    assert vp._nav_pivot_marker is None
+
+
+def test_the_pivot_badge_draws_beside_the_point():
+    from PySide6.QtGui import QImage, QPainter
+
+    from views.viewport import Viewport
+
+    vp = Viewport(None)
+    w, h = vp.width(), vp.height()
+    vp.camera.set_aspect(w, h)
+    vp.show_navigation_pivot(QVector3D(0, 0, 0), "orbit")
+    pivot = vp._world_to_pixel(QVector3D(0, 0, 0))
+    assert pivot is not None
+    image = QImage(w, h, QImage.Format_ARGB32)
+    image.fill(0)
+    painter = QPainter(image)
+    vp._draw_navigation_pivot(painter)
+    painter.end()
+    # The pivot dot was painted where the point projects.
+    assert image.pixelColor(round(pivot[0]), round(pivot[1])).alpha() > 0
+
+    vp.hide_navigation_pivot()
+    image.fill(0)
+    painter = QPainter(image)
+    vp._draw_navigation_pivot(painter)
+    painter.end()
+    assert image.pixelColor(round(pivot[0]), round(pivot[1])).alpha() == 0
+
+
 def test_navigation_pivot_falls_back_to_the_cursor_with_no_selection():
     from views.viewport import Viewport
 
