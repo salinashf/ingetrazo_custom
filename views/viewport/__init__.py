@@ -270,6 +270,7 @@ class Viewport(TouchMixin, InteractionMixin, ValueInputMixin, SnappingMixin,
         self._alt_down = False
         _AltWatch.watch(self)
         self._last_mouse_pos: Optional[QPointF] = None
+        self._last_click_world: Optional[QVector3D] = None
 
         # Pixel radius for point snaps (endpoint, origin, close). 12 px felt
         # mushy when the cursor was running along an existing edge: as long

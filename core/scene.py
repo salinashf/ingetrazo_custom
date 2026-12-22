@@ -113,6 +113,11 @@ class Scene:
     #: turns about it; it is view state, never saved or part of undo.
     last_selected: object | None = field(default=None, repr=False,
                                          compare=False)
+    #: The entity selected most recently, kept across deselection so 3D
+    #: mouse rotation can keep pivoting about it. View state only, never
+    #: saved or part of undo.
+    last_selected_history: object | None = field(default=None, repr=False,
+                                                 compare=False)
     version: int = 0
     #: How many of ``version``'s bumps changed only what is SHOWN -- the
     #: selection -- and not the document. The GL caches key on ``version``
@@ -985,6 +990,8 @@ class Scene:
             (ent for ent in reversed(picked) if ent in self.selection), None)
         if self.last_selected is None and self.selection:
             self.last_selected = next(iter(self.selection))
+        if self.last_selected is not None:
+            self.last_selected_history = self.last_selected
         self.bump_view()
 
     def clear_selection(self) -> None:
@@ -1141,6 +1148,7 @@ class Scene:
             self.plugin_data = {}
             self.variables = {}
             self.selection.clear()
+            self.last_selected_history = None
             from core.layers import DEFAULT_LAYER, Layer
             self.layers = [Layer(DEFAULT_LAYER)]
             self.active_layer = None
@@ -1232,6 +1240,25 @@ class Scene:
             add(ent.a)
             add(ent.b)
         return pts
+
+    def contains_entity(self, ent) -> bool:
+        """Whether *ent* currently belongs to the active edit context."""
+        if ent is None:
+            return False
+        from core.guide import is_guide
+        if is_guide(ent):
+            return ent in self.guides
+        if hasattr(ent, "world_bounds"):
+            return ent in self.point_clouds
+        if hasattr(ent, "mesh"):
+            return ent in self.groups
+        if hasattr(ent, "vertices"):
+            return ent in self.mesh.faces
+        if hasattr(ent, "corners"):
+            return ent in self.image_planes
+        if hasattr(ent, "a") and hasattr(ent, "b"):
+            return ent in self.mesh.edges or ent in self.dimensions
+        return False
 
     def entity_bounds(self, ent) -> tuple[QVector3D, QVector3D] | tuple[None, None]:
         """Axis-aligned bounding box of ONE entity, or (None, None) when it

@@ -1067,10 +1067,19 @@ class MainWindow(QMainWindow):
         # Only the window being worked in moves (New Window makes several).
         if not self.isActiveWindow():
             return
-        from core.ndof import apply_ndof
+        from core.ndof import apply_ndof, mapped_movements
         from views.ndof_input import current_settings
+        settings = current_settings()
+        if not settings.enabled:
+            return
         vp = self.viewport
-        if apply_ndof(vp.camera, sample, dt, vp.height(), current_settings()):
+        pivot = None
+        if not settings.lock_rotation:
+            mv = mapped_movements(sample, settings)
+            if mv["orbit_x"] or mv["orbit_y"] or mv["orbit_z"]:
+                pivot = vp.ndof_pivot()
+        if apply_ndof(vp.camera, sample, dt, vp.height(), settings,
+                      pivot=pivot):
             vp.update()
 
     def _on_ndof_button(self, number: int, down: bool) -> None:

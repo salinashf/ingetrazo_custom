@@ -167,9 +167,14 @@ def shape(v: float, deadzone: float) -> float:
 
 
 def apply_ndof(camera, sample: NdofSample, dt: float, viewport_h: int,
-               settings: NdofSettings | None = None) -> bool:
+               settings: NdofSettings | None = None, pivot=None) -> bool:
     """Move *camera* (an :class:`core.camera.OrbitCamera`) by one reading
-    held for *dt* seconds. Returns True when the camera changed."""
+    held for *dt* seconds. Returns True when the camera changed.
+
+    When *pivot* is given, orbit and roll rotations turn rigidly about it
+    (reusing the gamepad pivot helpers), while pan and zoom keep their
+    existing behavior. Without *pivot*, rotation turns about the camera
+    target as before."""
     st = settings or NdofSettings()
     if not st.enabled:
         return False
@@ -201,16 +206,27 @@ def apply_ndof(camera, sample: NdofSample, dt: float, viewport_h: int,
         # anticlockwise from above brings its near side to the right),
         # +dy tips its top toward you (a cap tipped away).
         px = ORBIT_RAD_PER_S * k * h / math.pi
-        camera.orbit(spin * px, tilt * px, h)
+        if pivot is not None:
+            from core.gamepad import _orbit_with_pivot
+            _orbit_with_pivot(camera, spin * px, tilt * px, h, pivot)
+        else:
+            camera.orbit(spin * px, tilt * px, h)
         moved = True
     if roll_z:
         px_roll = ORBIT_RAD_PER_S * k
         # Orbit Z rolls the view around its forward axis. OrbitCamera.roll
         # accepts radians; the angle is already time- and speed-scaled.
-        roll = getattr(camera, "roll", None)
-        if callable(roll):
-            roll(roll_z * px_roll)
-            moved = True
+        if pivot is not None:
+            if (callable(getattr(camera, "roll_with_ref", None))
+                    or callable(getattr(camera, "roll", None))):
+                from core.gamepad import _roll_with_pivot
+                _roll_with_pivot(camera, roll_z * px_roll, h, pivot)
+                moved = True
+        else:
+            roll = getattr(camera, "roll", None)
+            if callable(roll):
+                roll(roll_z * px_roll)
+                moved = True
     return moved
 
 

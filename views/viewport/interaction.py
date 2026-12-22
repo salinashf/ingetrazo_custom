@@ -278,6 +278,102 @@ class InteractionMixin:
             return QPointF(last)
         return None
 
+    def _record_last_click(self, pos, ctx=None) -> None:
+        """Remember the last valid 3D click position for 3D mouse pivoting."""
+        from core.gamepad import _pivot_ok
+        chosen = None
+        if ctx is not None:
+            snap = getattr(ctx, "snap", None)
+            snap_kind = getattr(snap, "kind", None)
+            if snap_kind not in (None, "none") and _pivot_ok(ctx.world):
+                chosen = ctx.world
+        if chosen is None and pos is not None:
+            hit = self._model_point_at(pos.x(), pos.y())
+            if _pivot_ok(hit):
+                chosen = hit
+        if chosen is not None:
+            self._last_click_world = QVector3D(chosen)
+
+    def _navigation_pivot(self, *, include_history: bool = False):
+        """Shared navigation pivot resolution with per-mode caching.
+
+        When *include_history* is False (gamepad), the priority order is:
+        1. Active selection (last selected in selection, else selection bounds).
+        2. Pointer position over the 3D scene (model hit, else centre-depth plane).
+        3. Fallback (midpoint of model bounds along central ray, else camera target).
+
+        When *include_history* is True (3D mouse), the priority order is:
+        1. Active selection.
+        2. Last previously selected object (if still in the active scene).
+        3. Last valid 3D click position.
+        4. Pointer position over the 3D scene.
+        5. Fallback (model bounds midpoint along central ray, else camera target).
+        """
+        from core.gamepad import _pivot_ok
+
+        scene = self.scene
+        pos = self._cursor_in_viewport()
+        last_hist = (getattr(scene, "last_selected_history", None)
+                     if include_history else None)
+        last_click = (getattr(self, "_last_click_world", None)
+                      if include_history else None)
+        click_key = (None if not _pivot_ok(last_click)
+                     else (round(last_click.x(), 6), round(last_click.y(), 6),
+                           round(last_click.z(), 6)))
+        key = (getattr(scene, "version", 0), len(scene.selection),
+               id(getattr(scene, "last_selected", None)),
+               id(last_hist), click_key,
+               None if pos is None else (round(pos.x()), round(pos.y())))
+        cache_attr = ("_ndof_pivot_cache" if include_history
+                      else "_nav_pivot_cache")
+        cached = getattr(self, cache_attr, None)
+        if cached is not None and cached[0] == key:
+            return QVector3D(cached[1])
+        point = None
+        last = getattr(scene, "last_selected", None)
+        bounds = getattr(scene, "entity_bounds", None)
+        # 1. Active selection
+        if last is not None and last in scene.selection and callable(bounds):
+            lo, hi = bounds(last)
+            if lo is not None:
+                point = (lo + hi) * 0.5
+        if point is None and scene.selection:
+            lo, hi = scene.selection_bounds()
+            if lo is not None:
+                point = (lo + hi) * 0.5
+        # 2. Last previously selected object (3D mouse)
+        if (point is None and include_history and last_hist is not None
+                and callable(bounds)):
+            contains = getattr(scene, "contains_entity", None)
+            if not callable(contains) or contains(last_hist):
+                lo, hi = bounds(last_hist)
+                if lo is not None:
+                    point = (lo + hi) * 0.5
+        # 3. Last valid 3D click position (3D mouse)
+        if point is None and include_history and _pivot_ok(last_click):
+            point = QVector3D(last_click)
+        # 4. Pointer position over the 3D scene
+        if point is None and pos is not None:
+            point = self._model_point_at(pos.x(), pos.y())
+            if point is None:
+                point = self._point_at_centre_depth(pos.x(), pos.y())
+        # 5. Fallback: midpoint of model bounds along the central ray, else target
+        if point is None:
+            lo, hi = scene.bounds()
+            if lo is not None:
+                o, d = self._pixel_to_ray(self.width() / 2.0,
+                                          self.height() / 2.0)
+                if o is not None and d is not None:
+                    span = _ray_aabb_span(
+                        (o.x(), o.y(), o.z()), (d.x(), d.y(), d.z()),
+                        (lo.x(), lo.y(), lo.z()), (hi.x(), hi.y(), hi.z()))
+                    if span is not None:
+                        point = o + d * ((span[0] + span[1]) * 0.5)
+        if not _pivot_ok(point):
+            point = QVector3D(self.camera.target)
+        setattr(self, cache_attr, (key, QVector3D(point)))
+        return QVector3D(point)
+
     def navigation_pivot(self):
         """The world point gamepad navigation turns about and moves around.
 
@@ -293,45 +389,16 @@ class InteractionMixin:
         because a gamepad at 60-125 Hz must not rebuild the pick index on
         every frame. Returns a copy: callers may keep it.
         """
-        scene = self.scene
-        pos = self._cursor_in_viewport()
-        key = (getattr(scene, "version", 0), len(scene.selection),
-               id(getattr(scene, "last_selected", None)),
-               None if pos is None else (round(pos.x()), round(pos.y())))
-        cached = getattr(self, "_nav_pivot_cache", None)
-        if cached is not None and cached[0] == key:
-            return QVector3D(cached[1])
-        point = None
-        last = getattr(scene, "last_selected", None)
-        if last is not None and last in scene.selection:
-            bounds = getattr(scene, "entity_bounds", None)
-            if callable(bounds):
-                lo, hi = bounds(last)
-                if lo is not None:
-                    point = (lo + hi) * 0.5
-        if point is None and scene.selection:
-            lo, hi = scene.selection_bounds()
-            if lo is not None:
-                point = (lo + hi) * 0.5
-        if point is None and pos is not None:
-            point = self._model_point_at(pos.x(), pos.y())
-            if point is None:
-                point = self._point_at_centre_depth(pos.x(), pos.y())
-        if point is None:
-            lo, hi = scene.bounds()
-            if lo is not None:
-                o, d = self._pixel_to_ray(self.width() / 2.0,
-                                          self.height() / 2.0)
-                if o is not None and d is not None:
-                    span = _ray_aabb_span(
-                        (o.x(), o.y(), o.z()), (d.x(), d.y(), d.z()),
-                        (lo.x(), lo.y(), lo.z()), (hi.x(), hi.y(), hi.z()))
-                    if span is not None:
-                        point = o + d * ((span[0] + span[1]) * 0.5)
-        if point is None:
-            point = QVector3D(self.camera.target)
-        self._nav_pivot_cache = (key, QVector3D(point))
-        return QVector3D(point)
+        return self._navigation_pivot(include_history=False)
+
+    def ndof_pivot(self):
+        """The world point 3D mouse rotation turns about.
+
+        Reuses :meth:`_navigation_pivot` with the full priority chain:
+        selected object, last previously selected object, last valid 3D
+        click position, pointer position over the 3D scene, then fallback.
+        """
+        return self._navigation_pivot(include_history=True)
 
     def _begin_camera_drag(self, pos, *, pan: bool) -> None:
         self._last_pos = pos.toPoint()
@@ -742,6 +809,7 @@ class InteractionMixin:
                     ev.position().x(), ev.position().y())
         ctx = self._build_ctx(ev)
         if ctx is not None:
+            self._record_last_click(ev.position(), ctx)
             # The tool hears the cursor's snap KIND before it is called, as on
             # every hover (``_note_snap``): a click that never had its own
             # hover would otherwise leave a stale — or absent — kind in the
@@ -1152,6 +1220,7 @@ class InteractionMixin:
                 # A click: pick the single entity under the cursor.
                 ctx = self._build_ctx(ev)
                 if ctx is not None:
+                    self._record_last_click(ev.position(), ctx)
                     tool.on_click(ctx)
             else:
                 rect = (

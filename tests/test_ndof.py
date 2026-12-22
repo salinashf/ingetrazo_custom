@@ -549,3 +549,196 @@ def test_preferences_ok_untouched_keeps_the_motion(tmp_path, monkeypatch):
             apply_ndof(b, s, 0.05, 600, after)
             assert (a.yaw, a.pitch, a.distance, a.target) == \
                    (b.yaw, b.pitch, b.distance, b.target)
+
+
+# ---- Pivot-based 3D mouse rotation -------------------------------------------
+
+def test_apply_ndof_orbit_with_pivot_keeps_pivot_on_screen():
+    cam = _cam()
+    pivot = QVector3D(2.0, -1.0, 0.5)
+    x0, y0 = _on_screen(cam, pivot)
+    moved = apply_ndof(cam, NdofSample(spin=1.0, tilt=0.6), 0.05, 600,
+                       NdofSettings(), pivot=pivot)
+    x1, y1 = _on_screen(cam, pivot)
+    assert moved
+    assert x1 == pytest.approx(x0, abs=1e-4)
+    assert y1 == pytest.approx(y0, abs=1e-4)
+
+
+def test_apply_ndof_roll_with_pivot_keeps_pivot_on_screen():
+    cam = _cam()
+    pivot = QVector3D(2.0, -1.0, 0.5)
+    yaw, pitch, dist = cam.yaw, cam.pitch, cam.distance
+    x0, y0 = _on_screen(cam, pivot)
+    moved = apply_ndof(cam, NdofSample(roll=1.0), 0.05, 600,
+                       NdofSettings(**_roll_mapping()), pivot=pivot)
+    x1, y1 = _on_screen(cam, pivot)
+    assert moved and cam.roll_deg != pytest.approx(0.0)
+    assert x1 == pytest.approx(x0, abs=1e-4)
+    assert y1 == pytest.approx(y0, abs=1e-4)
+    assert (cam.yaw, cam.pitch, cam.distance) == (
+        pytest.approx(yaw), pytest.approx(pitch), pytest.approx(dist))
+
+
+def test_apply_ndof_pivot_preserves_pan_and_zoom_behavior():
+    pivot = QVector3D(2.0, -1.0, 0.5)
+    sample = NdofSample(right=0.8, up=-0.5, forward=0.7)
+    a, b = _cam(), _cam()
+    assert apply_ndof(a, sample, 0.05, 600, NdofSettings())
+    assert apply_ndof(b, sample, 0.05, 600, NdofSettings(), pivot=pivot)
+    assert (b.yaw, b.pitch, b.distance) == (
+        pytest.approx(a.yaw), pytest.approx(a.pitch), pytest.approx(a.distance))
+    assert (b.target - a.target).length() < 1e-6
+
+
+def test_apply_ndof_with_invalid_pivot_falls_back_to_target():
+    import math
+    for bad in (None, QVector3D(math.nan, 0.0, 0.0),
+                QVector3D(0.0, math.inf, 0.0)):
+        a, b = _cam(), _cam()
+        sample = NdofSample(spin=0.8, tilt=-0.4)
+        apply_ndof(a, sample, 0.05, 600, NdofSettings())
+        apply_ndof(b, sample, 0.05, 600, NdofSettings(), pivot=bad)
+        assert (b.yaw, b.pitch, b.distance) == (
+            pytest.approx(a.yaw), pytest.approx(a.pitch), pytest.approx(a.distance))
+        assert (b.target - a.target).length() < 1e-6
+
+
+def test_apply_ndof_switching_pivot_produces_no_camera_jump():
+    cam = _cam()
+    p1 = QVector3D(2.0, -1.0, 0.5)
+    p2 = QVector3D(-3.0, 4.0, 1.5)
+    apply_ndof(cam, NdofSample(spin=0.5), 0.05, 600, NdofSettings(), pivot=p1)
+    # Rotating by zero dt around a new pivot must not jump the camera.
+    eye_before, target_before = QVector3D(cam.eye()), QVector3D(cam.target)
+    assert not apply_ndof(cam, NdofSample(spin=0.5), 0.0, 600,
+                          NdofSettings(), pivot=p2)
+    assert (cam.eye() - eye_before).length() == 0.0
+    assert (cam.target - target_before).length() == 0.0
+    # A small rotation around the new pivot keeps the new pivot pinned.
+    x0, y0 = _on_screen(cam, p2)
+    assert apply_ndof(cam, NdofSample(spin=0.5), 0.01, 600,
+                      NdofSettings(), pivot=p2)
+    x1, y1 = _on_screen(cam, p2)
+    assert x1 == pytest.approx(x0, abs=1e-4)
+    assert y1 == pytest.approx(y0, abs=1e-4)
+
+
+def test_ndof_pivot_priority_order():
+    from PySide6.QtCore import QPointF
+    from views.viewport import Viewport
+
+    vp = Viewport(None)
+    vp._cursor_in_viewport = lambda: QPointF(100.0, 100.0)
+    vp._model_point_at = lambda x, y: QVector3D(50.0, 50.0, 50.0)
+
+    # 5. Fallback when nothing selected, no click, and pointer hits nothing.
+    vp._model_point_at = lambda x, y: None
+    vp._point_at_centre_depth = lambda x, y: None
+    assert vp.ndof_pivot() == vp.camera.target
+
+    # 4. Pointer position over the 3D scene (cursor moved / cache refreshed).
+    vp._cursor_in_viewport = lambda: QPointF(101.0, 100.0)
+    vp._model_point_at = lambda x, y: QVector3D(50.0, 50.0, 50.0)
+    assert vp.ndof_pivot() == QVector3D(50.0, 50.0, 50.0)
+
+    # 3. Last valid 3D click beats pointer position.
+    vp._last_click_world = QVector3D(7.0, 8.0, 9.0)
+    assert vp.ndof_pivot() == QVector3D(7.0, 8.0, 9.0)
+    # Gamepad navigation_pivot() ignores click history.
+    assert vp.navigation_pivot() == QVector3D(50.0, 50.0, 50.0)
+
+    # 2. Last previously selected object beats last click and pointer even
+    #    after clear_selection(); scene.last_selected stays None for gamepad.
+    first = vp.scene.mesh.add_face([QVector3D(0, 0, 0), QVector3D(2, 0, 0),
+                                    QVector3D(2, 2, 0), QVector3D(0, 2, 0)])
+    second = vp.scene.mesh.add_face([QVector3D(10, 0, 0), QVector3D(14, 0, 0),
+                                     QVector3D(14, 2, 0), QVector3D(10, 2, 0)])
+    vp.scene.select([first])
+    assert vp.ndof_pivot() == QVector3D(1.0, 1.0, 0.0)
+    vp.scene.clear_selection()
+    assert vp.scene.last_selected is None
+    assert vp.ndof_pivot() == QVector3D(1.0, 1.0, 0.0)
+    assert vp.navigation_pivot() == QVector3D(50.0, 50.0, 50.0)
+
+    # 1. Active selected object beats previously selected object.
+    vp.scene.select([second])
+    assert vp.ndof_pivot() == QVector3D(12.0, 1.0, 0.0)
+
+    # Deleted previously selected object is skipped -> falls through to click.
+    vp.scene.clear_selection()
+    vp.scene.mesh.remove_face(second)
+    vp.scene.bump_view()
+    assert vp.ndof_pivot() == QVector3D(7.0, 8.0, 9.0)
+
+
+def test_record_last_click_handles_snapped_and_unsnapped_clicks():
+    import math
+    from types import SimpleNamespace
+    from PySide6.QtCore import QPointF
+    from views.viewport import Viewport
+
+    vp = Viewport(None)
+    vp._model_point_at = lambda x, y: QVector3D(4.0, 5.0, 6.0)
+
+    # Unsnapped click (Select/PushPull): uses model hit point under cursor.
+    ctx_none = SimpleNamespace(world=QVector3D(99.0, 99.0, 0.0),
+                               snap=SimpleNamespace(kind="none"))
+    vp._record_last_click(QPointF(10.0, 20.0), ctx_none)
+    assert vp._last_click_world == QVector3D(4.0, 5.0, 6.0)
+
+    # Snapped click: uses ctx.world directly.
+    ctx_snap = SimpleNamespace(world=QVector3D(1.0, 2.0, 3.0),
+                               snap=SimpleNamespace(kind="endpoint"))
+    vp._record_last_click(QPointF(10.0, 20.0), ctx_snap)
+    assert vp._last_click_world == QVector3D(1.0, 2.0, 3.0)
+
+    # Invalid click does not overwrite a valid last click.
+    vp._model_point_at = lambda x, y: None
+    ctx_nan = SimpleNamespace(world=QVector3D(math.nan, 0.0, 0.0),
+                              snap=SimpleNamespace(kind="endpoint"))
+    vp._record_last_click(QPointF(10.0, 20.0), ctx_nan)
+    assert vp._last_click_world == QVector3D(1.0, 2.0, 3.0)
+
+
+def test_main_window_on_ndof_motion_passes_pivot_only_when_rotating(monkeypatch):
+    from views.main_window import MainWindow
+    import views.ndof_input as ndof_input
+
+    calls = []
+    pivot_calls = []
+    sentinel = QVector3D(3.0, 4.0, 5.0)
+
+    class _VP:
+        camera = _cam()
+
+        def height(self):
+            return 600
+
+        def ndof_pivot(self):
+            pivot_calls.append(True)
+            return QVector3D(sentinel)
+
+        def update(self):
+            calls.append("update")
+
+    fake_win = type("_W", (), {
+        "isActiveWindow": lambda self: True,
+        "viewport": _VP(),
+    })()
+
+    monkeypatch.setattr(ndof_input, "current_settings", lambda: NdofSettings())
+    monkeypatch.setattr(
+        "core.ndof.apply_ndof",
+        lambda cam, sample, dt, h, st, pivot=None: (
+            calls.append(pivot) or True))
+
+    # Pure pan: does not request pivot.
+    MainWindow._on_ndof_motion(fake_win, NdofSample(right=1.0), 0.05)
+    assert pivot_calls == []
+    assert calls[0] is None
+
+    # Rotation: requests ndof_pivot() and passes it to apply_ndof().
+    MainWindow._on_ndof_motion(fake_win, NdofSample(spin=1.0), 0.05)
+    assert len(pivot_calls) == 1
+    assert calls[2] == sentinel
