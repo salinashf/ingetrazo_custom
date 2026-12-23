@@ -1073,11 +1073,18 @@ class MainWindow(QMainWindow):
         if not settings.enabled:
             return
         vp = self.viewport
-        pivot = None
-        if not settings.lock_rotation:
-            mv = mapped_movements(sample, settings)
-            if mv["orbit_x"] or mv["orbit_y"] or mv["orbit_z"]:
-                pivot = vp.ndof_pivot()
+        # Resolve the navigation pivot for every move, not only rotation:
+        # pan and zoom must be anchored on the same world point so their
+        # speed on screen matches the gamepad and the pointer.
+        mv = mapped_movements(sample, settings)
+        if settings.lock_rotation:
+            rotating = False
+        else:
+            rotating = bool(mv["orbit_x"] or mv["orbit_y"] or mv["orbit_z"])
+        moving = bool(mv["pan_x"] or mv["pan_y"] or mv["zoom"]) or rotating
+        if not moving:
+            return
+        pivot = vp.ndof_pivot()
         if apply_ndof(vp.camera, sample, dt, vp.height(), settings,
                       pivot=pivot):
             vp.update()

@@ -171,10 +171,12 @@ def apply_ndof(camera, sample: NdofSample, dt: float, viewport_h: int,
     """Move *camera* (an :class:`core.camera.OrbitCamera`) by one reading
     held for *dt* seconds. Returns True when the camera changed.
 
-    When *pivot* is given, orbit and roll rotations turn rigidly about it
-    (reusing the gamepad pivot helpers), while pan and zoom keep their
-    existing behavior. Without *pivot*, rotation turns about the camera
-    target as before."""
+    When *pivot* is given, every move is anchored on it, reusing the same
+    helpers as gamepad navigation: orbit and roll turn rigidly about it, pan
+    takes its depth from it (so one pixel moves the model by what it measures
+    at the navigation point) and zoom keeps it fixed on screen. Without
+    *pivot*, rotation turns about the camera target and pan/zoom keep their
+    target-based behavior, as before."""
     st = settings or NdofSettings()
     if not st.enabled:
         return False
@@ -193,12 +195,24 @@ def apply_ndof(camera, sample: NdofSample, dt: float, viewport_h: int,
     if right or up:
         # camera.pan GRABS the model like a mouse drag: +dx carries it right,
         # +dy (screen down) carries it down — so lifting the cap is −dy.
+        # With a pivot, pan uses its depth, exactly like the gamepad sticks.
         px = PAN_VIEWS_PER_S * h * k
-        camera.pan(right * px, -up * px, h)
+        if pivot is not None:
+            from core.gamepad import _pan_with_pivot
+            _pan_with_pivot(camera, right * px, -up * px, h, pivot)
+        else:
+            camera.pan(right * px, -up * px, h)
         moved = True
     if forward:
-        # Pushing the model away = zooming out (negative wheel steps).
-        camera.zoom(-forward * ZOOM_STEPS_PER_S * k)
+        # Pushing the model away = zooming out (negative wheel steps). With a
+        # pivot, zoom keeps it fixed on screen and escapes a pinned close-up,
+        # exactly like the gamepad triggers.
+        steps = -forward * ZOOM_STEPS_PER_S * k
+        if pivot is not None:
+            from core.gamepad import _zoom_with_pivot
+            _zoom_with_pivot(camera, steps, pivot)
+        else:
+            camera.zoom(steps)
         moved = True
     if tilt or spin:
         # camera.orbit takes pixels at π radians per viewport height and,

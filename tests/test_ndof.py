@@ -580,15 +580,49 @@ def test_apply_ndof_roll_with_pivot_keeps_pivot_on_screen():
         pytest.approx(yaw), pytest.approx(pitch), pytest.approx(dist))
 
 
-def test_apply_ndof_pivot_preserves_pan_and_zoom_behavior():
+def test_apply_ndof_pivot_anchors_pan_and_zoom_like_the_gamepad():
+    """Pan takes its scale from the pivot's depth and zoom keeps it fixed on
+    screen, reusing the gamepad helpers; rotation angles stay unchanged."""
+    cam = _cam()
+    far = cam.target + cam.forward() * 100.0
+    x0, _ = _on_screen(cam, far)
+    sample = NdofSample(right=1.0)
+    assert apply_ndof(cam, sample, 0.05, 600, NdofSettings(), pivot=far)
+    x1, _ = _on_screen(cam, far)
+    # px = 1.0 viewport-height/s * 600 * 0.05 = 30 px of a 800 px wide view.
+    assert x1 - x0 == pytest.approx(2.0 * 30.0 / 800.0, abs=1e-5)
+
+    cam = _cam()
     pivot = QVector3D(2.0, -1.0, 0.5)
-    sample = NdofSample(right=0.8, up=-0.5, forward=0.7)
+    x0, y0 = _on_screen(cam, pivot)
+    yaw, pitch = cam.yaw, cam.pitch
+    d0 = cam.distance
+    assert apply_ndof(cam, NdofSample(forward=-1.0), 0.05, 600,
+                      NdofSettings(), pivot=pivot)
+    x1, y1 = _on_screen(cam, pivot)
+    assert x1 == pytest.approx(x0, abs=1e-4)
+    assert y1 == pytest.approx(y0, abs=1e-4)
+    assert cam.distance < d0
+    assert (cam.yaw, cam.pitch) == (pytest.approx(yaw), pytest.approx(pitch))
+
+    # Speed stays proportional to the deflection on all three axes.
     a, b = _cam(), _cam()
+    apply_ndof(a, NdofSample(right=0.5, up=0.5, forward=0.5), 0.05, 600,
+               NdofSettings(), pivot=pivot)
+    apply_ndof(b, NdofSample(right=1.0, up=1.0, forward=1.0), 0.05, 600,
+               NdofSettings(), pivot=pivot)
+    moved_a = (a.target - _cam().target).length()
+    moved_b = (b.target - _cam().target).length()
+    assert moved_b > moved_a > 0.0
+    assert (b.distance - a.distance) > 0.0
+
+    # Without a pivot the old target-based pan and zoom still apply.
+    a, b = _cam(), _cam()
+    sample = NdofSample(right=0.8, up=-0.5, forward=0.7)
     assert apply_ndof(a, sample, 0.05, 600, NdofSettings())
-    assert apply_ndof(b, sample, 0.05, 600, NdofSettings(), pivot=pivot)
-    assert (b.yaw, b.pitch, b.distance) == (
-        pytest.approx(a.yaw), pytest.approx(a.pitch), pytest.approx(a.distance))
+    assert apply_ndof(b, sample, 0.05, 600, NdofSettings())
     assert (b.target - a.target).length() < 1e-6
+    assert b.distance == pytest.approx(a.distance)
 
 
 def test_apply_ndof_with_invalid_pivot_falls_back_to_target():
@@ -701,7 +735,7 @@ def test_record_last_click_handles_snapped_and_unsnapped_clicks():
     assert vp._last_click_world == QVector3D(1.0, 2.0, 3.0)
 
 
-def test_main_window_on_ndof_motion_passes_pivot_only_when_rotating(monkeypatch):
+def test_main_window_on_ndof_motion_passes_pivot_for_every_move(monkeypatch):
     from views.main_window import MainWindow
     import views.ndof_input as ndof_input
 
@@ -733,12 +767,18 @@ def test_main_window_on_ndof_motion_passes_pivot_only_when_rotating(monkeypatch)
         lambda cam, sample, dt, h, st, pivot=None: (
             calls.append(pivot) or True))
 
-    # Pure pan: does not request pivot.
+    # Pan, zoom and orbit all resolve and pass the navigation pivot.
     MainWindow._on_ndof_motion(fake_win, NdofSample(right=1.0), 0.05)
-    assert pivot_calls == []
-    assert calls[0] is None
-
-    # Rotation: requests ndof_pivot() and passes it to apply_ndof().
-    MainWindow._on_ndof_motion(fake_win, NdofSample(spin=1.0), 0.05)
     assert len(pivot_calls) == 1
+    assert calls[0] == sentinel
+    MainWindow._on_ndof_motion(fake_win, NdofSample(forward=1.0), 0.05)
+    assert len(pivot_calls) == 2
     assert calls[2] == sentinel
+    MainWindow._on_ndof_motion(fake_win, NdofSample(spin=1.0), 0.05)
+    assert len(pivot_calls) == 3
+    assert calls[4] == sentinel
+
+    # A reading inside the dead zone moves nothing and does no picking.
+    MainWindow._on_ndof_motion(fake_win, NdofSample(right=0.01), 0.05)
+    assert len(pivot_calls) == 3
+    assert len(calls) == 6
